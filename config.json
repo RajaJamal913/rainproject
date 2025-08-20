@@ -1,0 +1,10 @@
+{
+  "DATABASE": {
+    "ENGINE": "django.db.backends.postgresql",
+    "NAME": "weather",
+    "USER": "postgres",
+    "PASSWORD": "postgresql",
+    "HOST": "localhost",
+    "PORT": 5432
+  }
+}

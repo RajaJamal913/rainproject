@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}My Prediction History{% endblock %}
+
+{% block content %}
+<div class="card mt-4">
+  <div class="card-body">
+    <h4 class="card-title mb-3">Your Predictions</h4>
+
+    <p class="text-muted small">This table lists all predictions you made (most recent first).</p>
+
+    <div class="table-responsive">
+      <table class="table table-striped">
+        <thead>
+          <tr>
+            <th>Requested at</th>
+            <th>Date</th>
+            <th>Latitude</th>
+            <th>Longitude</th>
+            <th>Result</th>
+            <th>Raw (toggle)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in predictions %}
+            <tr>
+              <td>{{ p.requested_at|date:"Y-m-d H:i:s" }}</td>
+              <td>{{ p.date|default:"—" }}</td>
+              <td>{{ p.lat }}</td>
+              <td>{{ p.lon }}</td>
+              <td>
+                {% if p.prediction_result.will_rain %}
+                  <span class="badge bg-success">Rain</span>
+                {% else %}
+                  <span class="badge bg-secondary">No rain</span>
+                {% endif %}
+                <div class="small text-muted mt-1">{{ p.prediction_result.summary|default:"—" }}</div>
+              </td>
+              <td>
+                <button class="btn btn-sm btn-outline-secondary" type="button"
+                        data-bs-toggle="collapse" data-bs-target="#raw-{{ p.id }}"
+                        aria-expanded="false">Toggle</button>
+
+                <div class="collapse mt-2" id="raw-{{ p.id }}">
+                  <pre style="max-height:240px; overflow:auto; background:#f8f9fa; padding:10px;">
+{{ p.prediction_result|json_script:"pr_%s"|safe }}
+                  </pre>
+                </div>
+              </td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">No predictions yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if is_paginated %}
+      <nav aria-label="Page navigation">
+        <ul class="pagination">
+          {% if page_obj.has_previous %}
+            <li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}">Previous</a></li>
+          {% endif %}
+          <li class="page-item disabled">
+            <span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+          </li>
+          {% if page_obj.has_next %}
+            <li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}">Next</a></li>
+          {% endif %}
+        </ul>
+      </nav>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

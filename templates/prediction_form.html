@@ -1,0 +1,304 @@
+{% extends "base.html" %}
+{% block title %}Rain Prediction{% endblock %}
+
+{% block extra_head %}
+<!-- Chart.js for the mini chart -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  /* Polished result styles */
+  .result-grid { display: grid; grid-template-columns: 1fr 360px; gap: 1rem; align-items: start; }
+  .result-card { padding: 1rem; border-radius: 12px; box-shadow: 0 6px 18px rgba(20,20,40,0.06); background: #ffffff; }
+  .result-flag { font-weight: 700; font-size: 1.05rem; display:flex; align-items:center; gap:.5rem; }
+  .badge-yes { background: linear-gradient(90deg,#2dd4bf,#06b6d4); color: #042; }
+  .badge-no { background: linear-gradient(90deg,#fca5a5,#f97316); color: #3a0b00; }
+  .mini-list { list-style: none; padding:0; margin:0; }
+  .mini-list li { padding: .4rem 0; border-bottom: 1px solid #f1f5f9; font-size:.95rem; }
+  .json-actions { display:flex; gap: .5rem; justify-content:flex-end; margin-bottom:.5rem; }
+  .spinner-overlay { display:none; position: absolute; inset:0; background: rgba(255,255,255,0.6); align-items:center; justify-content:center; border-radius:12px; }
+  .card-with-overlay { position: relative; }
+  pre.json-output { max-height: 320px; overflow:auto; background:#0b1220; color:#dbeafe; padding:12px; border-radius:8px; font-size:12px; }
+  @media (max-width: 900px) { .result-grid { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card mt-4">
+  <div class="card-body">
+    <h4 class="card-title mb-3">Rain prediction</h4>
+    <p class="text-muted small">Enter latitude and longitude (decimal). Date is optional.</p>
+
+    <form id="predict-form" class="mb-3">
+      {% csrf_token %}
+      <div class="row g-2">
+        <div class="col-md-4">
+          <label class="form-label">Latitude</label>
+          <input id="lat" name="lat" type="number" step="any" class="form-control" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Longitude</label>
+          <input id="lon" name="lon" type="number" step="any" class="form-control" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Date (optional)</label>
+          <input id="date" name="date" type="date" class="form-control">
+        </div>
+      </div>
+
+      <div class="mt-3">
+        <button type="submit" id="predict-btn" class="btn btn-primary">Predict</button>
+        <span id="spinner" class="ms-2" style="display:none;">⏳</span>
+      </div>
+    </form>
+
+    <div id="error" class="alert alert-danger mt-3" role="alert" style="display:none;"></div>
+
+    <!-- Results container -->
+    <div id="result-wrapper" style="display:none; margin-top:1rem;">
+      <div class="result-grid">
+        <!-- Left: summary + chart + top hours -->
+        <div class="result-card card-with-overlay">
+          <div class="spinner-overlay" id="result-overlay"><div class="spinner-border text-secondary" role="status"><span class="visually-hidden">Loading...</span></div></div>
+
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div>
+              <div id="result-flag" class="result-flag">
+                <span id="will-rain-badge" class="badge badge-yes">Rain Forecasted</span>
+                <span id="result-headline" style="font-weight:600;"></span>
+              </div>
+              <div class="text-muted small mt-1" id="result-sub"></div>
+            </div>
+            <div class="text-end">
+              <div style="font-size:14px;color:#374151">Confidence</div>
+              <div class="progress" style="height:10px; width:160px; border-radius:8px; overflow:hidden;">
+                <div id="confidence-bar" class="progress-bar" role="progressbar" style="width:0%"></div>
+              </div>
+              <div id="confidence-text" class="small mt-1 text-muted">—</div>
+            </div>
+          </div>
+
+          <hr />
+
+          <div class="mb-3">
+            <canvas id="precipChart" height="120"></canvas>
+          </div>
+
+          <div>
+            <h6 class="mb-2">Top expected precipitation</h6>
+            <ul id="top-hours" class="mini-list"></ul>
+          </div>
+        </div>
+
+        <!-- Right: raw JSON / details -->
+        <div class="result-card">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <h6 class="mb-0">Details</h6>
+            <div class="json-actions">
+              <button id="copyJson" class="btn btn-outline-secondary btn-sm" title="Copy JSON">Copy</button>
+              <button id="downloadJson" class="btn btn-outline-secondary btn-sm" title="Download JSON">Download</button>
+            </div>
+          </div>
+
+          <div class="mb-2 small text-muted" id="meta-info">Lat/Lon: <span id="meta-loc">—</span> • Requested at: <span id="meta-time">—</span></div>
+
+          <pre id="raw-output" class="json-output">No data</pre>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+
+<script>
+  // Helper to get CSRF token from cookies (Django default cookie name)
+  function getCookie(name) {
+    const v = document.cookie.split('; ').find(row => row.trim().startsWith(name + '='));
+    return v ? decodeURIComponent(v.split('=')[1]) : null;
+  }
+
+  // --- reverse geocode using Nominatim (OpenStreetMap) ---
+  async function reverseGeocode(lat, lon) {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+    try {
+      const resp = await fetch(url, { method: 'GET', headers: { 'Accept': 'application/json' }});
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      const a = data.address || {};
+      const place =
+        a.city ||
+        a.town ||
+        a.village ||
+        a.hamlet ||
+        a.county ||
+        a.state ||
+        data.display_name ||
+        null;
+      return place;
+    } catch (err) {
+      console.warn('Reverse geocode failed', err);
+      return null;
+    }
+  }
+
+  // POST to your Django API
+  async function postPrediction(payload) {
+    const csrftoken = getCookie('csrftoken');
+    const resp = await fetch('/api/predict/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrftoken },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload)
+    });
+    return resp;
+  }
+
+  // Chart rendering (keeps your Chart.js usage)
+  let precipChart = null;
+  function renderChart(labels, data) {
+    const ctx = document.getElementById('precipChart').getContext('2d');
+    if (precipChart) precipChart.destroy();
+    precipChart = new Chart(ctx, {
+      type: 'line',
+      data: { labels, datasets: [{ label: 'Precipitation (mm)', data, fill: true, tension: 0.25, pointRadius: 2, borderWidth: 2 }] },
+      options: {
+        scales: { x: { display: labels.length <= 16 }, y: { beginAtZero: true } },
+        plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false }},
+        maintainAspectRatio: false
+      }
+    });
+  }
+
+  function fmtTime(iso) {
+    try { return new Date(iso).toLocaleString([], {hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short'}); }
+    catch (e) { return iso; }
+  }
+
+  // copy / download handlers (unchanged)
+  document.getElementById('copyJson').addEventListener('click', () => {
+    const raw = document.getElementById('raw-output').innerText;
+    navigator.clipboard.writeText(raw).then(() => {
+      const btn = document.getElementById('copyJson'); btn.innerText = 'Copied'; setTimeout(()=> btn.innerText = 'Copy', 1200);
+    });
+  });
+  document.getElementById('downloadJson').addEventListener('click', () => {
+    const raw = document.getElementById('raw-output').innerText;
+    const blob = new Blob([raw], {type: 'application/json'}); const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'prediction.json'; a.click(); URL.revokeObjectURL(url);
+  });
+
+  // Main submit handler (with reverse geocode)
+  document.getElementById('predict-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errorEl = document.getElementById('error'); errorEl.style.display = 'none';
+
+    // UI: show spinner and overlay
+    document.getElementById('spinner').style.display = 'inline';
+    document.getElementById('result-overlay').style.display = 'flex';
+
+    const lat = parseFloat(document.getElementById('lat').value);
+    const lon = parseFloat(document.getElementById('lon').value);
+    const dateVal = document.getElementById('date').value || null;
+
+    // Try reverse-geocoding (best-effort)
+    const placeName = await reverseGeocode(lat, lon);
+
+    // Update meta location immediately (UX)
+    if (placeName) {
+      document.getElementById('meta-loc').innerText = `${placeName} — ${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    } else {
+      document.getElementById('meta-loc').innerText = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    }
+
+    try {
+      const payload = { lat, lon, date: dateVal, place_name: placeName };
+      const resp = await postPrediction(payload);
+      const json = await resp.json();
+
+      if (!resp.ok) {
+        errorEl.innerText = json.detail || JSON.stringify(json);
+        errorEl.style.display = 'block';
+        document.getElementById('spinner').style.display = 'none';
+        document.getElementById('result-overlay').style.display = 'none';
+        return;
+      }
+
+      // Show results (keeps your existing logic)
+      document.getElementById('result-wrapper').style.display = 'block';
+      document.getElementById('meta-time').innerText = new Date().toLocaleString();
+
+      const pr = json;
+      const pred = pr.prediction_result || pr;
+
+      const willRain = !!(pred.will_rain);
+      const badge = document.getElementById('will-rain-badge');
+      badge.className = 'badge ' + (willRain ? 'badge-yes' : 'badge-no');
+      badge.innerText = willRain ? 'Rain likely' : 'No rain expected';
+      document.getElementById('result-headline').innerText = willRain ? 'Bring an umbrella' : 'Clear (no rain soon)';
+      document.getElementById('result-sub').innerText = pred.summary || '';
+
+      // Build hourly arrays and confidence (same heuristic)
+      let confidencePct = 0; let hourlyTimes = [], hourlyPrecip = [];
+      if (pred.raw_forecast && pred.raw_forecast.hourly) {
+        const hf = pred.raw_forecast.hourly;
+        const precipArr = hf.precipitation || hf.precipitation_amount || hf['precipitation_mm'] || hf['rain'] || [];
+        const timeArr = hf.time || hf.times || [];
+        hourlyTimes = timeArr; hourlyPrecip = precipArr;
+        const maxPrec = Math.max(...(hourlyPrecip.length ? hourlyPrecip : [0]));
+        confidencePct = Math.min(100, Math.round(Math.max(0, maxPrec) * 25));
+      } else if (Array.isArray(pred.precipitation)) {
+        hourlyPrecip = pred.precipitation; hourlyTimes = pred.times || [];
+        const maxPrec = Math.max(...(hourlyPrecip.length ? hourlyPrecip : [0]));
+        confidencePct = Math.min(100, Math.round(Math.max(0, maxPrec) * 25));
+      }
+      if (!hourlyPrecip.length) confidencePct = willRain ? 70 : 10;
+
+      document.getElementById('confidence-bar').style.width = confidencePct + '%';
+      document.getElementById('confidence-text').innerText = confidencePct + '% chance (heuristic)';
+
+      // Top hours and chart
+      const topList = document.getElementById('top-hours'); topList.innerHTML = '';
+      if (hourlyPrecip.length && hourlyTimes.length && hourlyPrecip.length === hourlyTimes.length) {
+        const arr = hourlyTimes.map((t, i) => ({ t, p: Number(hourlyPrecip[i] || 0) }));
+        arr.sort((a,b)=> b.p - a.p);
+        arr.slice(0,3).forEach(item => {
+          const li = document.createElement('li');
+          li.innerHTML = `<strong>${item.p} mm</strong> — ${fmtTime(item.t)}`;
+          topList.appendChild(li);
+        });
+        const maxPoints = 48;
+        const labels = hourlyTimes.slice(0, maxPoints).map(x => new Date(x).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+        const data = hourlyPrecip.slice(0, maxPoints).map(v => Number(v || 0));
+        renderChart(labels, data);
+      } else if (hourlyPrecip.length) {
+        const labels = hourlyPrecip.map((_,i)=>`t+${i}h`);
+        renderChart(labels, hourlyPrecip.map(v=>Number(v||0)));
+        const arr = hourlyPrecip.map((p,i)=>({t: labels[i], p:Number(p||0)})).sort((a,b)=>b.p-a.p).slice(0,3);
+        arr.forEach(it => {
+          const li = document.createElement('li');
+          li.innerHTML = `<strong>${it.p} mm</strong> — ${it.t}`;
+          topList.appendChild(li);
+        });
+      } else {
+        topList.innerHTML = '<li class="text-muted">No hourly forecast returned by the API.</li>';
+        if (precipChart) { precipChart.destroy(); precipChart = null; }
+      }
+
+      // Raw output
+      try { document.getElementById('raw-output').innerText = JSON.stringify(pred, null, 2); } catch (e) { document.getElementById('raw-output').innerText = String(pred); }
+
+      // Done UI
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('result-overlay').style.display = 'none';
+    } catch (err) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('result-overlay').style.display = 'none';
+      errorEl.innerText = err.message || 'Unknown error';
+      errorEl.style.display = 'block';
+      console.error(err);
+    }
+  });
+</script>
+{% endblock %}
+
